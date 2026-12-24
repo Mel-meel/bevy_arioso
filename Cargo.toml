@@ -1,0 +1,18 @@
+[package]
+name = "bevy_arioso"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.97.1"
+license = "MPL-2.0"
+description = "A Bevy plugin for the arioso audio middleware: sound banks as assets, a listener, emitters, events and parameters."
+documentation = "https://docs.rs/bevy_arioso"
+readme = "README.md"
+keywords = ["bevy", "audio", "gamedev", "middleware"]
+categories = ["game-development", "multimedia::audio"]
+repository = "https://github.com/Mel-meel/bevy_arioso"
+
+[dependencies]
+# The audio engine itself, as it is published.
+arioso = "0.0.3"
+# Only the parts of Bevy used by the plugin: application, entities, transforms, time, assets and log.
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_log"] }
