@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use arioso::VoicePosition;
+use arioso::{VoiceId, VoicePosition};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -445,18 +445,18 @@ pub(crate) fn play_events(
             _ => None,
         };
         // A sound that nobody has heard yet goes to its place directly, so the start of the sound is not heard.
-        let start = |voice| {
+        let start = |post: &dyn Fn() -> VoiceId| {
+            let voice = engine.start(&message.event, entity, post);
             if message.start != 0.0 {
                 engine.seek(voice, message.start);
             }
-            engine.note(voice, &message.event, entity);
         };
         let from = match message.from {
             SoundPlace::Nowhere => VoicePosition::Fixed,
             SoundPlace::At(place) => VoicePosition::Spatial(position(place)),
             SoundPlace::On(entity) => {
                 if let Some(emitter) = emitters.get(entity).ok().and_then(EmitterLink::id) {
-                    start(engine.post_event_on(emitter, event));
+                    start(&|| engine.post_event_on(emitter, event));
                     continue;
                 }
                 let Ok(transform) = places.get(entity) else {
@@ -469,7 +469,7 @@ pub(crate) fn play_events(
                 VoicePosition::Spatial(position(transform.translation()))
             }
         };
-        start(engine.post_event(event, from));
+        start(&|| engine.post_event(event, from));
     }
 }
 

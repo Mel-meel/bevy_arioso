@@ -119,10 +119,15 @@ impl SoundEngine {
         &self.started
     }
 
-    /// Writes down the name and the entity of a sound that has just started, for the message that says its end.
-    pub(crate) fn note(&self, voice: VoiceId, event: &str, entity: Option<Entity>) {
-        self.started
-            .add(voice, event, entity, |voice| self.is_voice_active(voice));
+    /// Starts a sound with `start`, and writes down its name and its entity for the message that says its end.
+    pub(crate) fn start(
+        &self,
+        event: &str,
+        entity: Option<Entity>,
+        start: impl FnOnce() -> VoiceId,
+    ) -> VoiceId {
+        let plays = |voice| self.is_voice_active(voice);
+        self.started.start(event, entity, plays, start)
     }
 
     /// Returns the address where a tool outside the game reaches the engine.
@@ -148,9 +153,7 @@ impl SoundEngine {
 
     fn play_from(&self, event: &str, from: VoicePosition) -> Option<VoiceId> {
         let found: EventId = self.find_event(event)?;
-        let voice = self.post_event(found, from);
-        self.note(voice, event, None);
-        Some(voice)
+        Some(self.start(event, None, || self.post_event(found, from)))
     }
 
     /// Gives a value to the parameter with this name, for the whole game.
