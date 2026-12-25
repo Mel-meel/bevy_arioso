@@ -1,6 +1,6 @@
 [package]
 name = "bevy_arioso"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MPL-2.0"
@@ -13,6 +13,6 @@ repository = "https://github.com/Mel-meel/bevy_arioso"
 
 [dependencies]
 # The audio engine itself, as it is published.
-arioso = "0.0.3"
+arioso = "0.0.4"
 # Only the parts of Bevy used by the plugin: application, entities, transforms, time, assets and log.
 bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_asset", "bevy_log"] }

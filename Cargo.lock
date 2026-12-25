@@ -87,9 +87,9 @@ dependencies = [
 
 [[package]]
 name = "arioso"
-version = "0.0.3"
+version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78989db711c16f975eb09b8533d695d61a6824fd73b62444c7070bfa59e017c4"
+checksum = "217c734bb3212cefbea8e97790bc12004376b93bb94db345ee4b88b7c6cb39b7"
 dependencies = [
  "cpal",
 ]
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_arioso"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "arioso",
  "bevy",

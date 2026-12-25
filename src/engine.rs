@@ -10,6 +10,8 @@ use std::sync::Arc;
 use arioso::{AudioEngine, BusId, EventId, ParameterId, Position, VoiceId, VoicePosition};
 use bevy::prelude::*;
 
+use crate::ended::StartedSounds;
+
 /// What plays the sound of the engine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Output {
@@ -37,7 +39,7 @@ pub enum StudioLink {
     /// A tool can watch the engine at this address, and cannot change anything.
     Watch(String),
     /// A tool can watch the engine at this address, and can also tune the game.
-    /// The tool can change the gain of a bus, the settings of an effect and the value of a parameter.
+    /// The tool can change the gain of a bus, whether a bus is on pause, the settings of an effect and the value of a parameter.
     Tune(String),
 }
 
@@ -63,6 +65,8 @@ pub struct SoundEngine {
     engine: Arc<AudioEngine>,
     /// The address where a tool outside the game reaches the engine, if a tool can.
     studio: Option<SocketAddr>,
+    /// The sounds that were started with a name, to tell the game when they end.
+    started: StartedSounds,
 }
 
 impl Deref for SoundEngine {
@@ -84,6 +88,7 @@ impl SoundEngine {
         Self {
             engine: Arc::new(engine),
             studio: None,
+            started: StartedSounds::default(),
         }
     }
 
@@ -109,6 +114,17 @@ impl SoundEngine {
         Arc::clone(&self.engine)
     }
 
+    /// The sounds that were started with a name.
+    pub(crate) fn started(&self) -> &StartedSounds {
+        &self.started
+    }
+
+    /// Writes down the name and the entity of a sound that has just started, for the message that says its end.
+    pub(crate) fn note(&self, voice: VoiceId, event: &str, entity: Option<Entity>) {
+        self.started
+            .add(voice, event, entity, |voice| self.is_voice_active(voice));
+    }
+
     /// Returns the address where a tool outside the game reaches the engine.
     /// Returns nothing if no tool can reach the engine (see [`StudioLink`]).
     pub fn studio_address(&self) -> Option<SocketAddr> {
@@ -116,6 +132,8 @@ impl SoundEngine {
     }
 
     /// Plays the event with this name, with no place: the sound is the same in both ears.
+    ///
+    /// With the voice that this function gives back, a game can ask how far the sound has come ([`AudioEngine::voice_progress`]), and make it go on from another place ([`AudioEngine::seek`]).
     /// Returns nothing if no loaded bank has an event with this name.
     pub fn play(&self, event: &str) -> Option<VoiceId> {
         self.play_from(event, VoicePosition::Fixed)
@@ -129,8 +147,10 @@ impl SoundEngine {
     }
 
     fn play_from(&self, event: &str, from: VoicePosition) -> Option<VoiceId> {
-        let event: EventId = self.find_event(event)?;
-        Some(self.post_event(event, from))
+        let found: EventId = self.find_event(event)?;
+        let voice = self.post_event(found, from);
+        self.note(voice, event, None);
+        Some(voice)
     }
 
     /// Gives a value to the parameter with this name, for the whole game.

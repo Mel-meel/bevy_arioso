@@ -52,7 +52,7 @@ fn main() {
             },
         ))
         .add_systems(Startup, setup)
-        .add_systems(Update, (start_the_motor, turn, leave))
+        .add_systems(Update, (start_the_motor, turn, leave, say_what_ended))
         .run();
 }
 
@@ -136,6 +136,14 @@ fn turn(
     transform.translation = Vec3::new(angle.sin(), 0.0, -angle.cos()) * RADIUS;
     // The value belongs to this motor alone: another motor would have its own value.
     parameters.write(SetSoundParameter::on("revs", revs, entity));
+}
+
+/// Says which sounds have ended, and why.
+fn say_what_ended(mut ended: MessageReader<SoundEnded>) {
+    for sound in ended.read() {
+        let name = sound.event.as_deref().unwrap_or("a sound with no name");
+        info!("{name} has ended: {:?}", sound.why);
+    }
 }
 
 /// Stops the motor near the end, and then ends the example.

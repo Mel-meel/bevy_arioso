@@ -181,6 +181,8 @@ pub struct PlaySoundEvent {
     pub from: SoundPlace,
     /// Whether the sound can wait for its bank and start late (see [`PlaySoundEvent::waiting`]).
     pub waits: bool,
+    /// The place in the sound where it starts, in seconds from the start of the recording (see [`PlaySoundEvent::starting_at`]).
+    pub start: f64,
 }
 
 impl PlaySoundEvent {
@@ -190,6 +192,7 @@ impl PlaySoundEvent {
             event: event.into(),
             from: SoundPlace::Nowhere,
             waits: false,
+            start: 0.0,
         }
     }
 
@@ -199,6 +202,7 @@ impl PlaySoundEvent {
             event: event.into(),
             from: SoundPlace::At(place),
             waits: false,
+            start: 0.0,
         }
     }
 
@@ -208,6 +212,7 @@ impl PlaySoundEvent {
             event: event.into(),
             from: SoundPlace::On(entity),
             waits: false,
+            start: 0.0,
         }
     }
 
@@ -224,6 +229,20 @@ impl PlaySoundEvent {
     pub fn waiting(self) -> Self {
         Self {
             waits: true,
+            ..self
+        }
+    }
+
+    /// Starts the sound at another place than its start, in seconds from the start of the recording.
+    /// With this, a music goes on from the place where it was when the player left.
+    /// To know this place, see [`AudioEngine::voice_progress`](arioso::AudioEngine::voice_progress).
+    ///
+    /// In a sound that loops, a place after the end of the part that repeats is a place in a later lap.
+    /// Another sound that starts after its end ends at once.
+    /// A place that is before the start, or that is not a finite number, is the start.
+    pub fn starting_at(self, seconds: f64) -> Self {
+        Self {
+            start: seconds,
             ..self
         }
     }
@@ -421,12 +440,23 @@ pub(crate) fn play_events(
             }
             continue;
         };
+        let entity = match message.from {
+            SoundPlace::On(entity) => Some(entity),
+            _ => None,
+        };
+        // A sound that nobody has heard yet goes to its place directly, so the start of the sound is not heard.
+        let start = |voice| {
+            if message.start != 0.0 {
+                engine.seek(voice, message.start);
+            }
+            engine.note(voice, &message.event, entity);
+        };
         let from = match message.from {
             SoundPlace::Nowhere => VoicePosition::Fixed,
             SoundPlace::At(place) => VoicePosition::Spatial(position(place)),
             SoundPlace::On(entity) => {
                 if let Some(emitter) = emitters.get(entity).ok().and_then(EmitterLink::id) {
-                    engine.post_event_on(emitter, event);
+                    start(engine.post_event_on(emitter, event));
                     continue;
                 }
                 let Ok(transform) = places.get(entity) else {
@@ -439,7 +469,7 @@ pub(crate) fn play_events(
                 VoicePosition::Spatial(position(transform.translation()))
             }
         };
-        engine.post_event(event, from);
+        start(engine.post_event(event, from));
     }
 }
 

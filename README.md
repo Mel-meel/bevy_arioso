@@ -8,6 +8,7 @@ This plugin does that work, in the way of Bevy: with a resource, assets, compone
 
 | `bevy_arioso` | Bevy | `arioso` |
 | --- | --- | --- |
+| 0.0.2 | 0.20 | 0.0.4 |
 | 0.0.1 | 0.20 | 0.0.3 |
 
 The plugin is young, like `arioso` itself.
@@ -28,6 +29,7 @@ Its interface can change from one version to the next version.
   The plugin computes a velocity from the movement of the entity, or the game gives the velocity.
 - **Messages with names**: a system of the game says "play this event on this entity", "stop this event" or "set this parameter", with the names that the banks give.
   The game chooses what happens to a message that comes before its bank is ready.
+- **The end of a sound**: the plugin tells the game which sounds have ended, and why, for example to say the next line of a dialogue.
 - **The pause of the game**: when the game clock of Bevy is on pause, the sounds that the game chooses wait, and they continue later from the same place.
 - **The studio**: when the game asks for it, the `arioso-studio` tool can watch the engine and tune the game while the game runs.
 
@@ -36,7 +38,7 @@ Its interface can change from one version to the next version.
 ```toml
 [dependencies]
 bevy = "0.20"
-bevy_arioso = "0.0.1"
+bevy_arioso = "0.0.2"
 ```
 
 ```rust
@@ -288,6 +290,78 @@ fn shoot(engine: Res<SoundEngine>, guns: Query<&EmitterLink>) {
 `EmitterLink` is the component that the plugin adds to each emitter.
 It gives the emitter of the entity in the engine, from the end of the frame in which the entity got its `SoundEmitter`.
 
+### The end of a sound
+
+The plugin sends a `SoundEnded` message for each sound that has ended:
+
+```rust
+fn answer(mut ended: MessageReader<SoundEnded>, mut sounds: MessageWriter<PlaySoundEvent>) {
+    for sound in ended.read() {
+        if sound.is("question") && sound.why == EndReason::Finished {
+            sounds.write(PlaySoundEvent::new("answer"));
+        }
+    }
+}
+```
+
+The message gives the name of the event, the entity that the sound was played on, the voice, and the reason:
+
+| `EndReason` | What happened |
+| --- | --- |
+| `Finished` | The sound played to its end. |
+| `Stopped` | The game stopped the sound, or its entity or its bank went away. |
+| `Replaced` | The engine cut the sound off to make room for a sound that matters more. |
+| `NotPlayed` | The sound never played: its event has no sound, there was no room for it, or the engine plays nothing at all. |
+
+Look at the reason before you play the same event again.
+With `Output::Nothing`, each sound ends at once with `NotPlayed`, and the game would ask for it again at every frame.
+
+A sound that loops ends only when it is stopped.
+An event with a name that no loaded bank has starts no sound, so no message comes for it.
+The engine gives each ended sound one time only, and the plugin takes them all: read this message, and do not call `ended_voices` on the engine.
+
+### The place in a sound
+
+A sound can start at another place than its start.
+A game can also ask how far a sound has come, and make it go on from another place:
+
+```rust
+/// The music of the village: its voice, and the place where it was when the player left.
+#[derive(Resource, Default)]
+struct VillageMusic {
+    voice: Option<VoiceId>,
+    place: f64,
+}
+
+fn enter(engine: Res<SoundEngine>, mut music: ResMut<VillageMusic>) {
+    music.voice = engine.play("village");
+    if let Some(voice) = music.voice {
+        // The music goes on from the place where it was, and its start is not heard.
+        engine.seek(voice, music.place);
+    }
+}
+
+fn leave(engine: Res<SoundEngine>, mut music: ResMut<VillageMusic>) {
+    if let Some(voice) = music.voice.take() {
+        music.place = engine.voice_progress(voice).map_or(0.0, |progress| progress.position);
+        engine.stop(voice);
+    }
+}
+```
+
+`VoiceId` is in `bevy_arioso::arioso`.
+A game that does not need the voice says the place in its message: `PlaySoundEvent::new("village").starting_at(12.5)`.
+
+### A music with an introduction
+
+A sound that loops can repeat only a part of itself.
+What comes before this part is heard one time, and nothing changes in the code of the game, because the bank says it:
+
+```ron
+// In the events of the bank. The times are in seconds. Without `loop_end`, the part goes to the end of the sound.
+Event(name: "music", sounds: ["theme"], looping: true, loop_start: 4.5, loop_end: 68.5),
+```
+
 ## The pause of the game
 
 A game on pause usually wants the sounds of its world to wait, and the sounds of its menu to play on.
@@ -337,7 +411,7 @@ So do not name in `SoundPause` a bus that the game also puts on pause by hand.
 
 ## The studio
 
-`arioso-studio` is a tool that watches the engine of a game while the game runs, and tunes it: the gain of a bus, the settings of an effect, the value of a parameter.
+`arioso-studio` is a tool that watches the engine of a game while the game runs, and tunes it: the gain of a bus, whether a bus is on pause, the settings of an effect, the value of a parameter.
 The game says whether a tool can do this:
 
 ```rust
@@ -382,6 +456,7 @@ The systems of the plugin run in `PostUpdate`, after Bevy computes the places of
 2. `Pause`: the buses that wait with the game clock are put on pause, or go on.
 3. `Places`: the engine is told where the listener and the emitters are.
 4. `Messages`: the messages of the game are given to the engine: first the parameters, then the stops, then the events to play.
+5. `Ended`: the game is told which sounds have ended.
 
 ## The example
 

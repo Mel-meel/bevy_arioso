@@ -13,6 +13,7 @@
 //! - It gives the velocities to the engine, for the Doppler effect ([`SoundVelocity`], [`SoundMotion`]).
 //! - It plays and stops events, and sets parameters, from messages that use names ([`PlaySoundEvent`], [`StopSoundEvent`], [`SetSoundParameter`]).
 //!   The game chooses what happens to a message that comes before its bank is ready ([`EarlyMessages`]).
+//! - It tells the game which sounds have ended, and why ([`SoundEnded`]).
 //! - It makes the sounds that the game chooses wait while the game clock of Bevy is on pause ([`SoundPause`]).
 //! - It lets the `arioso-studio` tool watch and tune the game while the game runs ([`StudioLink`]).
 //!
@@ -55,16 +56,19 @@
 //! A game that uses this plugin for all its sound can turn the audio features of Bevy off.
 
 mod bank;
+mod ended;
 mod engine;
 mod messages;
 mod pause;
 mod place;
 
 pub use arioso;
+pub use arioso::EndReason;
 
 pub use bank::{
     SoundBank, SoundBankError, SoundBankLoaded, SoundBankLoader, SoundBankRefused, SoundBanks,
 };
+pub use ended::SoundEnded;
 pub use engine::{Output, SoundEngine, StudioLink};
 pub use messages::{
     EarlyMessages, PlaySoundEvent, SetSoundParameter, SoundPlace, StopSoundEmitter, StopSoundEvent,
@@ -79,9 +83,9 @@ use bevy::transform::TransformSystems;
 /// What a game usually needs from this crate.
 pub mod prelude {
     pub use crate::{
-        AriosoPlugin, AriosoSystems, EarlyMessages, EmitterLink, Output, PlaySoundEvent,
+        AriosoPlugin, AriosoSystems, EarlyMessages, EmitterLink, EndReason, Output, PlaySoundEvent,
         SetSoundParameter, SoundBank, SoundBankLoaded, SoundBankRefused, SoundBanks, SoundEmitter,
-        SoundEngine, SoundListener, SoundMotion, SoundPause, SoundPlace, SoundVelocity,
+        SoundEnded, SoundEngine, SoundListener, SoundMotion, SoundPause, SoundPlace, SoundVelocity,
         StopSoundEmitter, StopSoundEvent, StudioLink,
     };
 }
@@ -124,6 +128,8 @@ pub enum AriosoSystems {
     Places,
     /// The messages of the game are given to the engine: first the parameters, then the stops, then the events to play.
     Messages,
+    /// The game is told which sounds have ended ([`SoundEnded`]).
+    Ended,
 }
 
 impl Plugin for AriosoPlugin {
@@ -148,6 +154,7 @@ impl Plugin for AriosoPlugin {
             .add_message::<StopSoundEvent>()
             .add_message::<StopSoundEmitter>()
             .add_message::<SetSoundParameter>()
+            .add_message::<SoundEnded>()
             .configure_sets(
                 PostUpdate,
                 (
@@ -155,6 +162,7 @@ impl Plugin for AriosoPlugin {
                     AriosoSystems::Pause,
                     AriosoSystems::Places,
                     AriosoSystems::Messages,
+                    AriosoSystems::Ended,
                 )
                     .chain()
                     .after(TransformSystems::Propagate),
@@ -171,6 +179,7 @@ impl Plugin for AriosoPlugin {
                     )
                         .chain()
                         .in_set(AriosoSystems::Messages),
+                    ended::tell_ended.in_set(AriosoSystems::Ended),
                 ),
             );
         if app.is_plugin_added::<AssetPlugin>() {
