@@ -8,6 +8,7 @@ This plugin does that work, in the way of Bevy: with a resource, assets, compone
 
 | `bevy_arioso` | Bevy | `arioso` |
 | --- | --- | --- |
+| 0.0.3 | 0.20 | 0.0.5 |
 | 0.0.2 | 0.20 | 0.0.4 |
 | 0.0.1 | 0.20 | 0.0.3 |
 
@@ -29,7 +30,7 @@ Its interface can change from one version to the next version.
   The plugin computes a velocity from the movement of the entity, or the game gives the velocity.
 - **Messages with names**: a system of the game says "play this event on this entity", "stop this event" or "set this parameter", with the names that the banks give.
   The game chooses what happens to a message that comes before its bank is ready.
-- **The end of a sound**: the plugin tells the game which sounds have ended, and why, for example to say the next line of a dialogue.
+- **The start and the end of a sound**: the plugin tells the game which sounds have started, for example to show the text of a line, and which sounds have ended, and why, for example to say the next line of a dialogue.
 - **The pause of the game**: when the game clock of Bevy is on pause, the sounds that the game chooses wait, and they continue later from the same place.
 - **The studio**: when the game asks for it, the `arioso-studio` tool can watch the engine and tune the game while the game runs.
 
@@ -38,7 +39,7 @@ Its interface can change from one version to the next version.
 ```toml
 [dependencies]
 bevy = "0.20"
-bevy_arioso = "0.0.2"
+bevy_arioso = "0.0.3"
 ```
 
 ```rust
@@ -272,7 +273,7 @@ A parameter that is set in a frame applies to the events that are played in the 
 
 If no loaded bank has the name, nothing happens, and the plugin says so one time in the log.
 
-A message does not give back the voice that it started.
+A `PlaySoundEvent` does not give back the voice that it started, but a `SoundStarted` message comes for it in the next frame, with the voice (see "The start of a sound" below).
 A system that needs the voice calls the engine itself:
 
 ```rust
@@ -290,6 +291,29 @@ fn shoot(engine: Res<SoundEngine>, guns: Query<&EmitterLink>) {
 `EmitterLink` is the component that the plugin adds to each emitter.
 It gives the emitter of the entity in the engine, from the end of the frame in which the entity got its `SoundEmitter`.
 
+### The start of a sound
+
+An event with several sounds chooses one of them each time it is played.
+The plugin sends a `SoundStarted` message for each sound that it starts by the name of its event, and this message says which sound the event chose.
+So a game can show the text of the line that is said:
+
+```rust
+fn show_the_text(mut started: MessageReader<SoundStarted>) {
+    for sound in started.read() {
+        if sound.is("greeting") {
+            // For example "hello" or "good_morning", as the bank names its sounds.
+            let said = sound.sound.as_deref();
+        }
+    }
+}
+```
+
+The message also gives the entity that the sound plays on, and the voice.
+It comes in the frame after the start of the sound.
+A system that starts a sound itself with `engine.play` can ask at once: `engine.sound_name(voice)`.
+
+A sound that cannot play at all sends no `SoundStarted`, and sends only a `SoundEnded`.
+
 ### The end of a sound
 
 The plugin sends a `SoundEnded` message for each sound that has ended:
@@ -304,7 +328,7 @@ fn answer(mut ended: MessageReader<SoundEnded>, mut sounds: MessageWriter<PlaySo
 }
 ```
 
-The message gives the name of the event, the entity that the sound was played on, the voice, and the reason:
+The message gives the name of the event, the name of the sound that the event chose, the entity that the sound was played on, the voice, and the reason:
 
 | `EndReason` | What happened |
 | --- | --- |
@@ -319,6 +343,15 @@ With `Output::Nothing`, each sound ends at once with `NotPlayed`, and the game w
 A sound that loops ends only when it is stopped.
 An event with a name that no loaded bank has starts no sound, so no message comes for it.
 The engine gives each ended sound one time only, and the plugin takes them all: read this message, and do not call `ended_voices` on the engine.
+
+### The gain of a sound
+
+When one recording of an event is louder than the others, the bank gives it a gain, and its file stays as it is:
+
+```ron
+// In the sounds of the bank. The gain is 1 when the bank does not say it.
+Sound(name: "step_4", file: "audio/step_4.wav", gain: 0.27),
+```
 
 ### The place in a sound
 
@@ -456,7 +489,7 @@ The systems of the plugin run in `PostUpdate`, after Bevy computes the places of
 2. `Pause`: the buses that wait with the game clock are put on pause, or go on.
 3. `Places`: the engine is told where the listener and the emitters are.
 4. `Messages`: the messages of the game are given to the engine: first the parameters, then the stops, then the events to play.
-5. `Ended`: the game is told which sounds have ended.
+5. `Ended`: the game is told which sounds have started, and which sounds have ended.
 
 ## The example
 

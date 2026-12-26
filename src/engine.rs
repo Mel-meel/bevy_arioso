@@ -127,7 +127,35 @@ impl SoundEngine {
         start: impl FnOnce() -> VoiceId,
     ) -> VoiceId {
         let plays = |voice| self.is_voice_active(voice);
-        self.started.start(event, entity, plays, start)
+        let chosen = |voice| {
+            let sound = self.voice_sound(voice)?;
+            self.event_sound_name(self.find_event(event)?, sound)
+        };
+        self.started.start(event, entity, plays, chosen, start)
+    }
+
+    /// Returns the name of the sound that an event chose for this voice, as the bank gives it.
+    /// The voice is what [`SoundEngine::play`] or [`SoundEngine::play_at`] gave back.
+    ///
+    /// An event with several sounds chooses one of them each time it is played.
+    /// With the name of this sound, a game shows the text of the line that is said:
+    ///
+    /// ```
+    /// # use bevy::prelude::*;
+    /// # use bevy_arioso::SoundEngine;
+    /// fn greet(engine: Res<SoundEngine>) {
+    ///     let said = engine.play("greeting").and_then(|voice| engine.sound_name(voice));
+    ///     match said.as_deref() {
+    ///         Some("hello") => info!("Hello!"),
+    ///         Some("good_morning") => info!("Good morning!"),
+    ///         _ => {}
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Returns nothing for a sound that has ended (see [`SoundEnded::sound`](crate::SoundEnded::sound)), that never played, or that the game started with a function of [`AudioEngine`] that takes no name.
+    pub fn sound_name(&self, voice: VoiceId) -> Option<String> {
+        self.started.sound(voice)
     }
 
     /// Returns the address where a tool outside the game reaches the engine.

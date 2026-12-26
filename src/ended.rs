@@ -1,12 +1,12 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The sounds that have ended, told to the game with the names that the game used.
+//! The sounds that have started and the sounds that have ended, told to the game with the names that the game used.
 //!
 //! The engine only knows its own identifiers.
 //! So the plugin writes down the name and the entity of each sound that it starts, and finds them again when the sound ends.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use arioso::{AudioEngine, EndReason, EndedVoice, MAX_ENDED_VOICES, VoiceId};
@@ -14,6 +14,49 @@ use bevy::prelude::*;
 
 use crate::engine::SoundEngine;
 use crate::place::EmitterLink;
+
+/// A sound has started.
+///
+/// The plugin sends this message one time for each sound that it started by the name of its event, at the end of the frame, so the game reads it in the next frame.
+/// These are the sounds of [`PlaySoundEvent`](crate::PlaySoundEvent), of [`SoundEngine::play`] and of [`SoundEngine::play_at`].
+/// With it, a game shows the text of the line that is said, also when the event chooses one line among several:
+///
+/// ```
+/// # use bevy::prelude::*;
+/// # use bevy_arioso::SoundStarted;
+/// fn show_the_text(mut started: MessageReader<SoundStarted>) {
+///     for sound in started.read().filter(|sound| sound.is("greeting")) {
+///         match sound.sound.as_deref() {
+///             Some("hello") => info!("Hello!"),
+///             Some("good_morning") => info!("Good morning!"),
+///             _ => {}
+///         }
+///     }
+/// }
+/// ```
+///
+/// A [`SoundEnded`] with the same `voice` comes when the sound ends, and never in an earlier frame than this message.
+/// A sound that cannot play at all sends only [`SoundEnded`], for example on an engine that plays nothing.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct SoundStarted {
+    /// The name of the event, as the game gave it.
+    pub event: String,
+    /// The name of the sound that the event chose, as the bank gives it.
+    /// This is `None` for a sound that comes from no bank.
+    pub sound: Option<String>,
+    /// The entity that the sound plays on, if there is one.
+    pub entity: Option<Entity>,
+    /// The identifier of the sound in the engine.
+    /// With it, a game can follow this one sound, for example to stop it or to ask how far it has come.
+    pub voice: VoiceId,
+}
+
+impl SoundStarted {
+    /// Tells whether the sound was played by the event with this name.
+    pub fn is(&self, event: &str) -> bool {
+        self.event == event
+    }
+}
 
 /// A sound has ended, or it could not play at all.
 ///
@@ -47,6 +90,10 @@ pub struct SoundEnded {
     /// This is `None` for a sound that the game started with a function of [`AudioEngine`](arioso::AudioEngine) that takes no name, for example `post_event`.
     /// The game knows such a sound by its `voice`.
     pub event: Option<String>,
+    /// The name of the sound that the event chose, as the bank gives it.
+    /// An event with several sounds chooses one of them each time it is played.
+    /// This is `None` for a sound that never played, and for a sound that comes from no bank.
+    pub sound: Option<String>,
     /// The entity that the sound was played on, if there was one.
     /// This entity can be gone now.
     pub entity: Option<Entity>,
@@ -68,21 +115,37 @@ impl SoundEnded {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Started {
     event: String,
+    /// The name of the sound that the event chose.
+    /// It is written down at the start, because the engine forgets the names of a bank that goes away, and the sounds of this bank end at that moment.
+    sound: Option<String>,
     entity: Option<Entity>,
 }
 
-/// The sounds that were started with a name, and that have not ended yet.
+/// A sound that has ended, with what was written down about it.
+type Ended = (EndedVoice, Option<Started>);
+
+/// The sounds that were started with a name.
 #[derive(Debug, Default)]
-pub(crate) struct StartedSounds(Mutex<HashMap<VoiceId, Started>>);
+struct Sounds {
+    /// The sounds that have not ended yet.
+    started: HashMap<VoiceId, Started>,
+    /// The sounds that the game was not told about yet, oldest first.
+    /// There are no more than [`MAX_ENDED_VOICES`] of them, because nothing takes them when the systems of the plugin do not run.
+    untold: VecDeque<SoundStarted>,
+}
+
+/// The sounds that were started with a name, shared between the systems of the game.
+#[derive(Debug, Default)]
+pub(crate) struct StartedSounds(Mutex<Sounds>);
 
 impl StartedSounds {
     /// If a system panics while it holds this list, the list stays usable, because nothing in it is ever left half-done.
-    fn list(&self) -> MutexGuard<'_, HashMap<VoiceId, Started>> {
+    fn list(&self) -> MutexGuard<'_, Sounds> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts a sound with `start`, and writes it down.
-    /// `plays` tells whether a sound still plays.
+    /// `plays` tells whether a sound still plays, and `chosen` tells the name of the sound that the event chose for it.
     ///
     /// The list is held from before the start of the sound.
     /// A sound that cannot play ends at once, and a system on another thread can ask for the ended sounds at that moment.
@@ -92,53 +155,87 @@ impl StartedSounds {
         event: &str,
         entity: Option<Entity>,
         plays: impl Fn(VoiceId) -> bool,
+        chosen: impl FnOnce(VoiceId) -> Option<String>,
         start: impl FnOnce() -> VoiceId,
     ) -> VoiceId {
-        let mut list = self.list();
+        let sounds = &mut *self.list();
+        let list = &mut sounds.started;
         let voice = start();
         // The engine gives back every sound that ends, so the list stays short.
         // It grows only if the game takes the ended sounds from the engine itself: the plugin then never hears of them, and forgets them here.
         if list.len() >= MAX_ENDED_VOICES && list.len().is_power_of_two() {
             list.retain(|&voice, _| plays(voice));
         }
-        let event = event.to_owned();
-        list.insert(voice, Started { event, entity });
+        let started = Started {
+            event: event.to_owned(),
+            sound: chosen(voice),
+            entity,
+        };
+        if plays(voice) {
+            if sounds.untold.len() == MAX_ENDED_VOICES {
+                sounds.untold.pop_front();
+            }
+            sounds.untold.push_back(SoundStarted {
+                event: started.event.clone(),
+                sound: started.sound.clone(),
+                entity,
+                voice,
+            });
+        }
+        list.insert(voice, started);
         voice
     }
 
-    /// Takes the sounds that have ended from the engine, each one with what was written down about it, and forgets them.
-    fn take_ended(&self, engine: &AudioEngine) -> Vec<(EndedVoice, Option<Started>)> {
-        let mut list = self.list();
+    /// Returns the name of the sound that the event chose for `voice`, if this sound was started with a name and has not ended yet.
+    pub fn sound(&self, voice: VoiceId) -> Option<String> {
+        self.list().started.get(&voice)?.sound.clone()
+    }
+
+    /// Takes the sounds that have started since the last call, and the sounds that have ended, and forgets them.
+    /// Each ended sound comes with what was written down about it.
+    /// The two are taken together, so the end of a sound is never told before its start.
+    fn take(&self, engine: &AudioEngine) -> (VecDeque<SoundStarted>, Vec<Ended>) {
+        let mut sounds = self.list();
+        let untold = std::mem::take(&mut sounds.untold);
         let ended = engine.ended_voices().into_iter();
-        ended
-            .map(|ended| (ended, list.remove(&ended.voice)))
-            .collect()
+        let ended = ended.map(|ended| (ended, sounds.started.remove(&ended.voice)));
+        (untold, ended.collect())
     }
 }
 
-/// Tells the game which sounds have ended.
-pub(crate) fn tell_ended(
+/// Tells the game which sounds have started, and which sounds have ended.
+pub(crate) fn tell_sounds(
     engine: Res<SoundEngine>,
     emitters: Query<(Entity, &EmitterLink)>,
+    mut starts: MessageWriter<SoundStarted>,
     mut messages: MessageWriter<SoundEnded>,
 ) {
-    for (ended, started) in engine.started().take_ended(&engine) {
+    let (untold, ended) = engine.started().take(&engine);
+    starts.write_batch(untold);
+    for (ended, started) in ended {
         let EndedVoice {
             voice,
             emitter,
             why,
             ..
         } = ended;
-        let (event, entity) = match started {
-            Some(started) => (Some(started.event), started.entity),
+        let named = || engine.event_sound_name(ended.event?, ended.sound?);
+        let (event, sound, entity) = match started {
+            Some(started) => (
+                Some(started.event),
+                started.sound.or_else(named),
+                started.entity,
+            ),
             // The game started this sound with a function of the engine itself.
             None => {
                 let on = |emitter| emitters.iter().find(|(_, link)| link.id() == Some(emitter));
-                (None, emitter.and_then(on).map(|(entity, _)| entity))
+                let entity = emitter.and_then(on).map(|(entity, _)| entity);
+                (None, named(), entity)
             }
         };
         messages.write(SoundEnded {
             event,
+            sound,
             entity,
             voice,
             why,
@@ -161,13 +258,23 @@ mod tests {
         let started = StartedSounds::default();
         // Nobody tells the plugin that these sounds have ended.
         let post = || engine.post_event(event, VoicePosition::Fixed);
-        let first = started.start("first", None, |_| true, post);
+        let first = started.start("first", None, |_| true, |_| None, post);
         for _ in 0..3 * MAX_ENDED_VOICES {
-            started.start("lost", None, |voice| voice == first, post);
+            started.start("lost", None, |voice| voice == first, |_| None, post);
         }
-        assert!(started.list().len() <= MAX_ENDED_VOICES);
+        assert!(started.list().started.len() <= MAX_ENDED_VOICES);
+        assert_eq!(started.list().untold.len(), 1);
+        for _ in 0..MAX_ENDED_VOICES + 1 {
+            started.start("more", None, |_| true, |_| None, post);
+        }
+        // The oldest is forgotten.
+        assert_eq!(started.list().untold.len(), MAX_ENDED_VOICES);
+        assert!(started.list().untold.iter().all(|sound| sound.is("more")));
         // A sound that still plays is not forgotten.
-        assert_eq!(started.list().remove(&first).unwrap().event, "first");
+        assert_eq!(
+            started.list().started.remove(&first).unwrap().event,
+            "first"
+        );
     }
 
     #[test]
@@ -182,7 +289,7 @@ mod tests {
             threads.spawn(|| {
                 for sent in 0..count {
                     let post = || engine.post_event(event, VoicePosition::Fixed);
-                    started.start("shot", None, |_| true, post);
+                    started.start("shot", None, |_| true, |_| None, post);
                     // The engine keeps the last ended sounds only, so this thread does not go too far ahead.
                     while sent > told.load(Ordering::Relaxed) + 100 {
                         std::thread::yield_now();
@@ -190,7 +297,7 @@ mod tests {
                 }
             });
             while told.load(Ordering::Relaxed) < count {
-                for (_, started) in started.take_ended(&engine) {
+                for (_, started) in started.take(&engine).1 {
                     if started.is_none_or(|started| started.event != "shot") {
                         nameless.fetch_add(1, Ordering::Relaxed);
                     }
@@ -199,6 +306,6 @@ mod tests {
             }
         });
         assert_eq!(nameless.into_inner(), 0);
-        assert!(started.list().is_empty());
+        assert!(started.list().started.is_empty());
     }
 }

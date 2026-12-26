@@ -42,6 +42,8 @@ fn app_in(folder: &Path) -> App {
         .add_systems(Update, note_refused);
     app.init_resource::<Endings>()
         .add_systems(Update, note_ended);
+    app.init_resource::<Starts>()
+        .add_systems(Update, note_started);
     app
 }
 
@@ -1607,6 +1609,22 @@ fn ended(app: &mut App) -> Vec<SoundEnded> {
     std::mem::take(&mut app.world_mut().resource_mut::<Endings>().0)
 }
 
+/// The sounds that the game was told have started, in the order in which it was told.
+#[derive(Resource, Default)]
+struct Starts(Vec<SoundStarted>);
+
+fn note_started(mut started: MessageReader<SoundStarted>, mut all: ResMut<Starts>) {
+    all.0.extend(started.read().cloned());
+}
+
+/// Returns the sounds that the game was told have started since the last time this was asked.
+/// Two frames run first, as for [`ended`].
+fn started(app: &mut App) -> Vec<SoundStarted> {
+    app.update();
+    app.update();
+    std::mem::take(&mut app.world_mut().resource_mut::<Starts>().0)
+}
+
 /// The names, the entities and the reasons of the sounds that have ended, in the order of the names.
 fn endings(app: &mut App) -> Vec<(Option<String>, Option<Entity>, EndReason)> {
     let ended = ended(app).into_iter();
@@ -1682,6 +1700,113 @@ fn the_game_is_told_which_sounds_have_ended_and_why() {
     // A name that no bank has starts no sound.
     send(&mut app, PlaySoundEvent::new("nothing"));
     assert_eq!(endings(&mut app), []);
+}
+
+#[test]
+fn the_game_is_told_which_sounds_have_started() {
+    let mut app = app();
+    let mut bank = bank();
+    bank.events.push(BankEvent::new("either", ["tick", "tone"]));
+    let _handle = with_bank(&mut app, bank);
+    let thing = app.world_mut().spawn(SoundEmitter::default()).id();
+    assert_eq!(started(&mut app), []);
+
+    // A sound of a message, on an entity: the message gives the voice, and the game can stop this one sound.
+    send(&mut app, PlaySoundEvent::on("hum", thing));
+    let told = started(&mut app);
+    assert_eq!(told.len(), 1);
+    let hum = &told[0];
+    assert!(hum.is("hum") && !hum.is("click"));
+    assert_eq!(
+        (hum.sound.as_deref(), hum.entity),
+        (Some("tone"), Some(thing))
+    );
+    assert!(engine(&app).is_voice_active(hum.voice));
+    engine(&app).stop(hum.voice);
+    settle(&app);
+    assert_eq!(engine(&app).active_voice_count(), 0);
+    assert_eq!(ended(&mut app)[0].voice, hum.voice);
+
+    // The two sounds of an event, one after the other, and the message names each one.
+    send(&mut app, PlaySoundEvent::new("either"));
+    send(&mut app, PlaySoundEvent::new("either"));
+    let mut chosen: Vec<_> = started(&mut app).into_iter().map(|s| s.sound).collect();
+    chosen.sort();
+    assert_eq!(chosen, [Some("tick".to_owned()), Some("tone".to_owned())]);
+
+    // A sound that the game starts by its name itself is told too, and each sound is told one time.
+    let voice = engine(&app).play("click").unwrap();
+    let told = started(&mut app);
+    assert_eq!(
+        (told.len(), told[0].voice, told[0].entity),
+        (1, voice, None)
+    );
+    assert_eq!(started(&mut app), []);
+
+    // A name that no bank has starts nothing.
+    send(&mut app, PlaySoundEvent::new("nothing"));
+    assert_eq!(started(&mut app), []);
+}
+
+#[test]
+fn a_sound_that_starts_and_ends_in_one_frame_is_told_twice() {
+    let mut app = app();
+    let _handle = with_bank(&mut app, bank());
+    let voice = engine(&app).play("click").unwrap();
+    settle(&app);
+    assert!(!engine(&app).is_voice_active(voice));
+    let told = started(&mut app);
+    assert_eq!((told.len(), told[0].voice), (1, voice));
+    let ends = std::mem::take(&mut app.world_mut().resource_mut::<Endings>().0);
+    assert_eq!((ends.len(), ends[0].voice), (1, voice));
+}
+
+#[test]
+fn the_game_knows_which_sound_an_event_chose() {
+    let mut app = app();
+    let mut bank = bank();
+    bank.events.push(BankEvent::new("either", ["tick", "tone"]));
+    let handle = with_bank(&mut app, bank);
+    // With two sounds, the event takes one and then the other.
+    let voices = [(); 2].map(|_| engine(&app).play("either").unwrap());
+    let mut chosen = voices.map(|voice| engine(&app).sound_name(voice).unwrap());
+    let tick = voices[chosen.iter().position(|sound| sound == "tick").unwrap()];
+    chosen.sort();
+    assert_eq!(chosen, ["tick", "tone"]);
+
+    // The short sound ends, and the message has its name.
+    let told = |app: &mut App| -> Vec<_> {
+        let ended = ended(app).into_iter();
+        ended.map(|s| (s.voice, s.event, s.sound)).collect()
+    };
+    let name = |name: &str| Some(name.to_owned());
+    engine(&app).render(&mut vec![0.0; RATE as usize / 2]);
+    let short = told(&mut app);
+    assert!(
+        short.contains(&(tick, name("either"), name("tick"))),
+        "{short:?}"
+    );
+    assert_eq!(engine(&app).sound_name(tick), None);
+
+    // A sound that the game started with a function of the engine itself has the name of its sound too.
+    let click = engine(&app).find_event("click").unwrap();
+    let voice = engine(&app).post_event(click, arioso::VoicePosition::Fixed);
+    assert_eq!(engine(&app).sound_name(voice), None);
+    settle(&app);
+    assert!(told(&mut app).contains(&(voice, None, name("tick"))));
+
+    // When the bank goes away, its sounds stop, and the message still has the name.
+    let hum = engine(&app).play("hum").unwrap();
+    assert_eq!(engine(&app).sound_name(hum), name("tone"));
+    settle(&app);
+    ended(&mut app);
+    drop(handle);
+    app.update();
+    app.update();
+    settle(&app);
+    assert_eq!(engine(&app).find_event("hum"), None);
+    let last = told(&mut app);
+    assert!(last.contains(&(hum, name("hum"), name("tone"))), "{last:?}");
 }
 
 /// One second of a tone that never comes to rest, as a sound that plays one time (`line`) and as a music with an introduction (`theme`).
@@ -1790,9 +1915,13 @@ fn an_engine_that_plays_nothing_tells_the_game_that_nothing_played() {
     ));
     app.init_resource::<Endings>()
         .add_systems(Update, note_ended);
+    app.init_resource::<Starts>()
+        .add_systems(Update, note_started);
     engine(&app).load_bank(&bank()).unwrap();
     send(&mut app, PlaySoundEvent::new("click").starting_at(0.1));
     let told = ended(&mut app);
     assert!(told.len() == 1 && told[0].is("click"), "{told:?}");
     assert_eq!(told[0].why, EndReason::NotPlayed);
+    // It did not start.
+    assert_eq!(started(&mut app), []);
 }
